@@ -1,0 +1,83 @@
+Solution — Academy Application Review API
+
+Public repo (anonymously retrievable, contains every file named below):
+https://github.com/Michaelyi07/academy-application-review
+Commit: @HEAD7@ (pushed 2026-11-30; full SHA @HEAD@).
+
+## Deliverables (all in the public repo, git ls-files verified)
+
+- review_rules.py — ZERO-dependency single source of truth: 5-edge transition table, missing_fields() (422 before 409), render_notice() with rejection-reason redaction, leak guard.
+- src/models.py — Application, AuditLog, Outbox with unified business columns (id UUID, org_id, site_id, created_at, created_by, updated_at, deleted_at soft delete).
+- src/api.py — GET /api/admin/academy/applications (session/status/track/is_member/inclusive submitted period/pagination, page_size cap 100), GET /{id} (answers, signed-URL attachments, member CRM / non-member lead digest), POST /{id}/decision.
+- src/stubs.py — S2-IAM / S2-CRM / S3-MINI / activity / audit / notification stubs and signed-URL signer (swap points in README).
+- src/outbox.py — rows keyed on composite (application_id, effect_type); ON CONFLICT DO NOTHING; idempotent dispatch of registration (source=academy_application) and member learning record.
+- migrations/versions/0001_academy_review.py — Alembic migration with the composite unique index.
+- tests/test_matrix.py, tests/test_review.py — 10 tests on real PostgreSQL 16: hardcoded 20-pair matrix, 422/409 ordering, detail digests, side-effect idempotency/failure tolerance, notice redaction, schema no-score-no-rank, filters; tests/conftest.py, tests/constants.py fictional fixtures.
+- verify_gates.py — per-criterion gate runner. requirements.txt, pytest.ini, alembic.ini, migrations/env.py.
+- sqlite_fallback.py, sqlite_tests/ — ADDITIONAL self-contained offline path reusing the same review_rules with zero dependencies (5 tests).
+- README.md — run/test instructions, swap points, architecture. VERIFICATION.md — real commands and raw outputs.
+
+## Acceptance criteria — verbatim criterion -> implementation + test + real result
+
+1. "4 种 action 的合法流转各有测试通过，非法流转返回 409（测试）"
+   The five legal edges are hardcoded from the order text in tests/test_matrix.py (never read back from the implementation table): submitted→start_screening→screening, screening→to_interview→interview, interview→accept→accepted, screening|interview→reject→rejected. All 20 (status, action) pairs are exercised: 5 return 200 with the target status (persisted), 15 return 409 naming the current status. Mutation check: deleting the interview→accept edge from review_rules makes this test fail. Result: PASS (verify_gates AC1: 1 passed).
+
+2. "accept 后 mock 活动服务收到一条报名创建请求（测试断言）"
+   On accept exactly one activity-stub call with source=academy_application and one member learning-record call. Two outbox rows keyed (application_id, effect_type); forced redelivery yields no extra calls; an injected activity failure keeps the decision 200 with a pending row retained; a repeated accept returns 409 with stub counts unchanged. Tests: test_t4, test_t4b. Result: PASS (AC2: 2 passed).
+
+3. "发给申请人的通知内容不包含 reject 原因原文（测试断言）"
+   The reject notice is rendered from a template that never takes the internal reason; the test asserts the original reason string is absent from both the notice and the audit row. Each decision writes exactly one audit row (actor, action, from/to status); notification failure does not fail the decision. Tests: test_t5, test_t5b. Result: PASS (AC3: 2 passed).
+
+4. "列表与详情响应 schema 中不存在 score 或 rank 字段（测试通过）"
+   test_t6 asserts neither list nor detail response contains score, rank, scoring or ranking keys. Preliminary screening is completeness/track match only, with no scoring or ranking anywhere. Result: PASS (AC4: 1 passed).
+
+Additional guards: 422 field validation runs before the 409 state check, including a 301-character reject reason (test_t2); detail returns answer sheet, signed URLs with expiry and member/non-member digest variants (test_t3); list filters and page_size cap 100 (test_t7). All pass.
+
+## Reproducibility and rule ownership
+
+The task brief fixes PostgreSQL 16 as the runtime, so the authoritative suite runs on a real PostgreSQL 16.9 database whose DSN is supplied by KB_DATABASE_URL; the Alembic migration builds the schema. A SQLite fallback is included as an ADDITIONAL offline path: sqlite_fallback.py imports the SAME zero-dependency review_rules module as the production API (no parallel copy of the rules), so the two paths cannot drift; test_zero_dependency.py proves no SQLAlchemy is loaded and the fallback runs with SQLAlchemy imports blocked. Cross-path mutation check: replacing target_status() with return None makes both the PG matrix test and the SQLite fallback tests fail. SQLite does not replace the PG acceptance run (JSONB columns, Alembic and ORM persistence are exercised only there).
+
+## Verification record (real commands, raw outputs)
+
+Environment: win32; Python 3.13.14; SQLAlchemy 2.1.9; Alembic 1.20.1; psycopg2 2.9.13; FastAPI 0.165.0; pytest 9.2.0; PostgreSQL 16.9 (DSN via KB_DATABASE_URL).
+
+```
+$ python -m pytest -v --tb=no
+collected 10 items
+tests/test_matrix.py::test_matrix_all_20_pairs PASSED                    [ 10%]
+tests/test_review.py::test_t0_schema_verbatim_fields PASSED              [ 20%]
+tests/test_review.py::test_t2_field_validation_422_before_409 PASSED     [ 30%]
+tests/test_review.py::test_t3_detail_answers_signed_urls_and_digests PASSED [ 40%]
+tests/test_review.py::test_t4_accept_side_effects_idempotent_and_failure_tolerant PASSED [ 50%]
+tests/test_review.py::test_t4b_activity_failure_does_not_fail_decision PASSED [ 60%]
+tests/test_review.py::test_t5_reject_notice_no_reason_and_audit PASSED   [ 70%]
+tests/test_review.py::test_t5b_notify_failure_does_not_fail_decision PASSED [ 80%]
+tests/test_review.py::test_t6_no_score_no_rank_in_any_response_schema PASSED [ 90%]
+tests/test_review.py::test_t7_list_filters_pagination_inclusive_dates PASSED [100%]
+======================== 10 passed, 1 warning in 7.34s ========================
+
+$ python verify_gates.py
+[PASS] AC1 20-pair matrix: 5 legal + 15 illegal 409
+[PASS] AC2 accept -> one registration + learning record, idempotent
+[PASS] AC3 reject notice excludes reason + audit row
+[PASS] AC4 no score/rank in response schema
+[PASS] 422 before 409 + detail digests
+[PASS] Schema verbatim + list filters
+ALL GATES: PASS
+
+$ python -m pytest sqlite_tests/ -q
+.....
+5 passed in 1.59s
+
+$ psql "$KB_PSQL_DSN" -c "SELECT version_num FROM alembic_version;"
+     version_num
+---------------------
+ 0001_academy_review
+(1 row)
+```
+
+Full raw log is in VERIFICATION.md in the repository.
+
+## Scope and boundaries
+
+One-time flat scope as bid. Exclusions: the mini-program submission API (separate order), CRM/activity/learning-record internals (stubs), the notification copy UI, and the interview scheduling calendar. One revision covering the action set, transition matrix and side-effect flow. Fictional test data only; no client name; config from environment variables only; no overseas-data SDK.
