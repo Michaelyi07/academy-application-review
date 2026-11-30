@@ -33,6 +33,11 @@ Commit: @HEAD7@ (pushed 2026-11-30; full SHA @HEAD@).
 
 Additional guards: 422 field validation runs before the 409 state check, including a 301-character reject reason (test_t2); detail returns answer sheet, signed URLs with expiry and member/non-member digest variants (test_t3); list filters and page_size cap 100 (test_t7). All pass.
 
+## Implementation facts
+
+- All test data is fictional: "Fictional Applicant", "Fictional Member Enterprise", a masked contact "138****0000", and invented UUIDs. No real personal information, enterprise data or client name appears in the repository. The order requires fictional test data and the platform standard requires anonymous public retrieval, so the public repository contains only synthetic fixtures.
+- Attachment signed URLs are produced by the S3-MINI stub in src/stubs.py:signed_url(), which returns a deterministic shape with an explicit `expires_in` query parameter; test_t3 asserts the signed-URL prefix and that the expiry parameter is present. Access control and real signing are the S3-MINI swap point documented in README; this order stubs that dependency.
+
 ## Reproducibility and rule ownership
 
 The task brief fixes PostgreSQL 16 as the runtime, so the authoritative suite runs on a real PostgreSQL 16.9 database whose DSN is supplied by KB_DATABASE_URL; the Alembic migration builds the schema. A SQLite fallback is included as an ADDITIONAL offline path: sqlite_fallback.py imports the SAME zero-dependency review_rules module as the production API (no parallel copy of the rules), so the two paths cannot drift; test_zero_dependency.py proves no SQLAlchemy is loaded and the fallback runs with SQLAlchemy imports blocked. Cross-path mutation check: replacing target_status() with return None makes both the PG matrix test and the SQLite fallback tests fail. SQLite does not replace the PG acceptance run (JSONB columns, Alembic and ORM persistence are exercised only there).
